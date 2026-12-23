@@ -132,10 +132,11 @@ class DatabaseStorage {
   }
 
   async getUserByEmailOrUsername(emailOrUsername: string) {
+    const identifier = emailOrUsername.trim();
     const [user] = await db
       .select()
       .from(users)
-      .where(or(eq(users.email, emailOrUsername), eq(users.username, emailOrUsername)));
+      .where(or(sql`lower(${users.email}) = ${identifier.toLowerCase()}`, eq(users.username, identifier)));
     return user ?? null;
   }
 

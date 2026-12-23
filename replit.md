@@ -34,7 +34,7 @@ When a vetrina (showcase) product is sold, materials are consumed from batches a
 - **Expenses**: Direct proportional adjustment without batch calculations
 
 ### Authentication & Authorization
-Authentication relies on **session-based authentication** with secure cookies. Passwords are hashed using **bcrypt**. A robust **email verification system** uses secure, token-based verification via **nodemailer** for all new registrations, preventing unverified users from accessing the system. Protected routes are enforced through client and server-side middleware. An auto-login "remember me" system allows users to stay logged in for up to 30 days using secure HTTP-only cookies and a `remember_tokens` database table.
+Authentication relies on **session-based authentication** with secure cookies. Passwords are hashed using **bcrypt**. A robust **email verification system** uses secure, token-based verification via the **Gmail API over HTTPS** for all new registrations, preventing unverified users from accessing the system. Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, and `EMAIL_USER` in the deployment environment. Protected routes are enforced through client and server-side middleware. An auto-login "remember me" system allows users to stay logged in for up to 30 days using secure HTTP-only cookies and a `remember_tokens` database table.
 
 ### File Management
 The system handles product image uploads, storing them locally with an organized directory structure. It enforces file type validation (image formats only) and size limitations. Uploaded images are served statically via Express middleware.
@@ -62,7 +62,7 @@ The application features a mobile-friendly design, specifically optimized for iP
 - **bcrypt**: Password hashing.
 - **express-session**: Session management.
 - **connect-pg-simple**: PostgreSQL session store.
-- **nodemailer**: SMTP email delivery.
+- **Gmail API**: Email delivery over HTTPS using Google OAuth.
 - **crypto**: Secure token generation.
 
 ### Data Management

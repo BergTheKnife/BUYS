@@ -1,17 +1,100 @@
-import nodemailer from 'nodemailer';
 import { randomBytes } from 'crypto';
 
-// Create email transporter
-const smtpPort = Number(process.env.SMTP_PORT || 587);
-const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST!,
-  port: smtpPort,
-  secure: process.env.SMTP_SECURE === 'true' || smtpPort === 465,
-  auth: {
-    user: process.env.EMAIL_USER!,
-    pass: process.env.EMAIL_PASS!,
-  },
-});
+type EmailMessage = {
+  to: string;
+  subject: string;
+  html: string;
+  text?: string;
+};
+
+let cachedAccessToken: { value: string; expiresAt: number } | undefined;
+
+async function getGoogleAccessToken(): Promise<string> {
+  const { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN } = process.env;
+  if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET || !GOOGLE_REFRESH_TOKEN) {
+    throw new Error('Email service is not configured: Google OAuth credentials are required');
+  }
+
+  if (cachedAccessToken && cachedAccessToken.expiresAt > Date.now() + 60_000) {
+    return cachedAccessToken.value;
+  }
+
+  const response = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: GOOGLE_CLIENT_ID,
+      client_secret: GOOGLE_CLIENT_SECRET,
+      refresh_token: GOOGLE_REFRESH_TOKEN,
+      grant_type: 'refresh_token',
+    }),
+  });
+  const result = await response.json() as {
+    access_token?: string;
+    expires_in?: number;
+    error?: string;
+    error_description?: string;
+  };
+
+  if (!response.ok || !result.access_token) {
+    throw new Error(`Google OAuth error (${response.status}): ${result.error_description ?? result.error ?? 'Token request failed'}`);
+  }
+
+  cachedAccessToken = {
+    value: result.access_token,
+    expiresAt: Date.now() + (result.expires_in ?? 3600) * 1000,
+  };
+  return result.access_token;
+}
+
+function encodeMimeBody(value: string): string {
+  return Buffer.from(value, 'utf8').toString('base64').match(/.{1,76}/g)?.join('\r\n') ?? '';
+}
+
+async function sendEmail(message: EmailMessage): Promise<string | undefined> {
+  const from = process.env.EMAIL_USER;
+  if (!from || !isValidEmail(from) || !isValidEmail(message.to)) {
+    throw new Error('Email service requires valid EMAIL_USER and recipient addresses');
+  }
+
+  const boundary = `buys-${randomBytes(16).toString('hex')}`;
+  const plainText = message.text ?? message.html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  const mimeMessage = [
+    `From: BUYS - Build Up Your Store <${from}>`,
+    `To: ${message.to}`,
+    `Subject: =?UTF-8?B?${Buffer.from(message.subject, 'utf8').toString('base64')}?=`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    encodeMimeBody(plainText),
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    encodeMimeBody(message.html),
+    `--${boundary}--`,
+  ].join('\r\n');
+
+  const accessToken = await getGoogleAccessToken();
+  const response = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ raw: Buffer.from(mimeMessage, 'utf8').toString('base64url') }),
+  });
+  const result = await response.json() as { id?: string; error?: { message?: string } };
+
+  if (!response.ok) {
+    throw new Error(`Gmail API error (${response.status}): ${result.error?.message ?? 'Message send failed'}`);
+  }
+  return result.id;
+}
 
 // Generate verification token
 export function generateVerificationToken(): string {
@@ -30,16 +113,13 @@ export function getTokenExpiration(): Date {
   return expiration;
 }
 
-// Test SMTP configuration
-export async function testEmailConnection(): Promise<boolean> {
-  try {
-    await transporter.verify();
-    console.log('✅ SMTP configuration is valid');
-    return true;
-  } catch (error) {
-    console.error('❌ SMTP configuration error:', error);
-    return false;
-  }
+export function isEmailServiceConfigured(): boolean {
+  return Boolean(
+    process.env.GOOGLE_CLIENT_ID &&
+    process.env.GOOGLE_CLIENT_SECRET &&
+    process.env.GOOGLE_REFRESH_TOKEN &&
+    process.env.EMAIL_USER
+  );
 }
 
 // Validate email format
@@ -78,10 +158,6 @@ export async function sendVerificationEmail(
   const verificationUrl = `${baseUrl}/api/auth/verify-email/${token}`;
 
   const mailOptions = {
-    from: {
-      name: 'BUYS - Build Up Your Store',
-      address: process.env.EMAIL_USER!,
-    },
     to: email,
     subject: 'Conferma la tua registrazione a BUYS',
     html: `
@@ -153,8 +229,8 @@ Sistema di gestione per il tuo store.
 
   try {
     console.log(`📧 Sending verification email to ${email}...`);
-    const info = await transporter.sendMail(mailOptions);
-    console.log(`✅ Verification email sent successfully to ${email}`, info.messageId);
+    const messageId = await sendEmail(mailOptions);
+    console.log(`✅ Verification email sent successfully to ${email}`, messageId);
   } catch (error) {
     console.error('❌ Error sending verification email:', error);
     // Log the specific error details
@@ -162,9 +238,8 @@ Sistema di gestione per il tuo store.
       console.error('Error details:', {
         message: error.message,
         stack: error.stack,
-        host: process.env.SMTP_HOST,
-        port: process.env.SMTP_PORT,
-        user: process.env.EMAIL_USER ? '***configured***' : 'NOT SET'
+        provider: 'Gmail API',
+        from: process.env.EMAIL_USER ? '***configured***' : 'NOT SET',
       });
     }
     throw new Error('Failed to send verification email');
@@ -191,10 +266,6 @@ export async function sendWelcomeEmail(
   const loginUrl = `${baseUrl}/`;
 
   const mailOptions = {
-    from: {
-      name: 'BUYS - Build Up Your Store',
-      address: process.env.EMAIL_USER!,
-    },
     to: email,
     subject: 'Benvenuto in BUYS! Account verificato con successo',
     html: `
@@ -254,7 +325,7 @@ export async function sendWelcomeEmail(
     `,
   };
 
-  await transporter.sendMail(mailOptions);
+  await sendEmail(mailOptions);
 }
 
 // Send password reset email
@@ -281,10 +352,6 @@ export async function sendPasswordResetEmail(
   const resetUrl = `${baseUrl}/reset-password/${token}`;
 
   const mailOptions = {
-    from: {
-      name: 'BUYS - Build Up Your Store',
-      address: process.env.EMAIL_USER!,
-    },
     to: email,
     subject: 'Reset della Password - BUYS',
     html: `
@@ -366,8 +433,8 @@ Sistema di gestione per il tuo store.
 
   try {
     console.log(`📧 Sending password reset email to ${email}...`);
-    const info = await transporter.sendMail(mailOptions);
-    console.log(`✅ Password reset email sent successfully to ${email}`, info.messageId);
+    const messageId = await sendEmail(mailOptions);
+    console.log(`✅ Password reset email sent successfully to ${email}`, messageId);
   } catch (error) {
     console.error('❌ Error sending password reset email:', error);
     throw new Error('Failed to send password reset email');
@@ -385,10 +452,6 @@ export async function sendPasswordChangeConfirmationEmail(
     : 'http://localhost:5000'}/`;
 
   const mailOptions = {
-    from: {
-      name: 'BUYS - Build Up Your Store',
-      address: process.env.EMAIL_USER!,
-    },
     to: email,
     subject: 'Password Cambiata con Successo - BUYS',
     html: `
@@ -445,5 +508,5 @@ export async function sendPasswordChangeConfirmationEmail(
     `,
   };
 
-  await transporter.sendMail(mailOptions);
+  await sendEmail(mailOptions);
 }
