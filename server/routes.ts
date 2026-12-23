@@ -766,15 +766,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
 
     try {
-      const { testEmailConnection, sendVerificationEmail, generateVerificationToken } = await import('./emailService');
+      const { isEmailServiceConfigured, sendVerificationEmail, generateVerificationToken } = await import('./emailService');
 
-      // Test SMTP connection first
-      const isConnected = await testEmailConnection();
-      if (!isConnected) {
+      if (!isEmailServiceConfigured()) {
         return res.status(500).json({
           success: false,
-          message: 'SMTP connection failed',
-          details: 'Check SMTP credentials and server settings'
+          message: 'Google email API is not configured',
+          details: 'Check GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN and EMAIL_USER'
         });
       }
 
@@ -793,8 +791,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       return res.json({
         success: true,
-        message: 'SMTP connection is working',
-        connectionTest: true
+        message: 'Google email API settings are configured',
+        configurationCheck: true
       });
     } catch (error: any) {
       console.error('Test email error:', error);
